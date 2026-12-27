@@ -10,11 +10,13 @@ Purpose: Educational / Authorized Security Testing Only
 """
 
 import socket
+import ipaddress
 import sys
 import time
 import warnings
 from datetime import datetime
 from typing import Dict, Any
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # Suppress InsecureRequestWarning from requests
 warnings.filterwarnings("ignore", message="Unverified HTTPS request")
@@ -72,7 +74,7 @@ def print_banner():
         Align.center(
             "[bold white]Advanced Website Recon & Tech Fingerprinting Tool[/bold white]\n"
             "[dim]v1.0.0  |  Educational & Authorized Testing Only[/dim]\n"
-            "[dim]Author: Mr-Robot-01-Yes-or-No[/dim]"
+            "[bold magenta]Welcome, Karan (Cipher)[/bold magenta]\n[dim]Built by Karan (Cipher)  |  Authorized Security Testing[/dim]"
         )
     )
     console.print()
@@ -420,6 +422,280 @@ def display_port_scan(port_data: Dict):
     console.print()
 
 
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  AUTHORIZED LOCAL NETWORK DISCOVERY
+# ══════════════════════════════════════════════════════════════════════════════
+
+NETWORK_PORTS = {
+    22: "SSH", 53: "DNS", 80: "HTTP", 135: "MS-RPC",
+    139: "NetBIOS", 443: "HTTPS", 445: "SMB",
+    3389: "RDP", 8080: "HTTP-ALT"
+}
+
+
+def get_network_range() -> ipaddress.IPv4Network:
+    """Accept a private IPv4 CIDR; limit scans to at most 256 addresses."""
+    while True:
+        raw = console.input(
+            "[bold green]➜ Network CIDR (example: 192.168.1.0/24): [/bold green]"
+        ).strip()
+        try:
+            network = ipaddress.ip_network(raw, strict=False)
+            if not isinstance(network, ipaddress.IPv4Network):
+                raise ValueError("Only IPv4 networks are supported.")
+            if not network.is_private:
+                raise ValueError("Use a private network range that you own or are authorized to test.")
+            if network.num_addresses > 256:
+                raise ValueError("Range is too large. Maximum supported size is 256 addresses (/24).")
+            return network
+        except ValueError as exc:
+            console.print(f"[red]Invalid network: {exc}[/red]")
+
+
+def probe_host(ip: str) -> Dict[str, Any]:
+    """Check a small set of common TCP services; no exploit or authentication attempts."""
+    open_services = []
+    for port, service in NETWORK_PORTS.items():
+        try:
+            with socket.create_connection((ip, port), timeout=0.35):
+                open_services.append({"port": port, "service": service})
+        except (socket.timeout, ConnectionRefusedError, OSError):
+            pass
+
+    if open_services:
+        try:
+            hostname = socket.gethostbyaddr(ip)[0]
+        except (socket.herror, socket.gaierror, OSError):
+            hostname = "Unknown"
+        return {"ip": ip, "hostname": hostname, "status": "Responding", "open_services": open_services}
+    return None
+
+
+def run_network_scan(network: ipaddress.IPv4Network) -> Dict[str, Any]:
+    """Discover responsive hosts on an authorized private network."""
+    hosts = [str(ip) for ip in network.hosts()]
+    results = []
+    console.print(Rule("[bold cyan]🖧 Local Network Discovery[/bold cyan]"))
+    console.print(f"[dim]Target range: {network} | Hosts to check: {len(hosts)}[/dim]")
+
+    with Progress(
+        SpinnerColumn(spinner_name="dots", style="bold cyan"),
+        TextColumn("[bold white]Checking network hosts..."),
+        BarColumn(bar_width=30),
+        TextColumn("[dim]{task.completed}/{task.total}[/dim]"),
+        console=console,
+    ) as progress:
+        task = progress.add_task("network", total=len(hosts))
+        with ThreadPoolExecutor(max_workers=64) as pool:
+            futures = [pool.submit(probe_host, ip) for ip in hosts]
+            for future in as_completed(futures):
+                try:
+                    result = future.result()
+                    if result:
+                        results.append(result)
+                except Exception:
+                    pass
+                progress.advance(task)
+
+    results.sort(key=lambda item: ipaddress.ip_address(item["ip"]))
+    table = Table(title="🖧 Network Discovery Results", box=box.ROUNDED,
+                  border_style="cyan", header_style="bold magenta")
+    table.add_column("IP Address", style="bold green")
+    table.add_column("Hostname", style="white")
+    table.add_column("Open TCP Services", style="yellow")
+    for host in results:
+        services = ", ".join(
+            f'{item["port"]}/{item["service"]}' for item in host["open_services"]
+        ) or "Host responded; no tested service open"
+        table.add_row(host["ip"], host["hostname"], services)
+
+    if results:
+        console.print(table)
+    else:
+        console.print(Panel(
+            "[yellow]No hosts responded on the selected TCP service checks.[/yellow]",
+            title="Network Scan",
+            border_style="yellow"
+        ))
+
+    console.print(f"[bold green]Responsive hosts found: {len(results)}[/bold green]")
+    console.print()
+    return {"network": str(network), "hosts_scanned": len(hosts),
+            "responsive_hosts": results, "scan_time": datetime.now().isoformat()}
+
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  SINGLE TARGET IP PORT SCANNER
+# ══════════════════════════════════════════════════════════════════════════════
+
+COMMON_TARGET_PORTS = {
+    20: "FTP-DATA", 21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP",
+    53: "DNS", 67: "DHCP", 68: "DHCP", 69: "TFTP", 80: "HTTP",
+    110: "POP3", 111: "RPCBIND", 123: "NTP", 135: "MS-RPC",
+    139: "NetBIOS", 143: "IMAP", 161: "SNMP", 389: "LDAP",
+    443: "HTTPS", 445: "SMB", 465: "SMTPS", 514: "Syslog",
+    587: "SMTP-SUBMISSION", 631: "IPP", 636: "LDAPS",
+    873: "RSYNC", 993: "IMAPS", 995: "POP3S", 1433: "MSSQL",
+    1521: "ORACLE", 1723: "PPTP", 1883: "MQTT", 2049: "NFS",
+    3306: "MySQL", 3389: "RDP", 5432: "PostgreSQL",
+    5900: "VNC", 5985: "WINRM-HTTP", 5986: "WINRM-HTTPS",
+    6379: "REDIS", 8000: "HTTP-ALT", 8080: "HTTP-PROXY",
+    8443: "HTTPS-ALT", 9000: "HTTP-ALT", 9200: "ELASTICSEARCH",
+    27017: "MONGODB",
+}
+
+
+def get_target_ip() -> str:
+    while True:
+        raw = console.input("[bold green]➜ Target IPv4 address: [/bold green]").strip()
+        try:
+            address = ipaddress.ip_address(raw)
+            if not isinstance(address, ipaddress.IPv4Address):
+                raise ValueError("Only IPv4 targets are supported in this version.")
+            return str(address)
+        except ValueError as exc:
+            console.print(f"[red]Invalid IP address: {exc}[/red]")
+
+
+def choose_port_profile():
+    console.print(Panel(
+        "[bold cyan]1.[/bold cyan] Quick Scan — curated common service ports\\n"
+        "[bold cyan]2.[/bold cyan] Standard Scan — TCP ports 1–1024\\n"
+        "[bold cyan]3.[/bold cyan] Custom — enter ports or a range (max 4096 ports)",
+        title="[bold white]PORT SCAN PROFILE[/bold white]",
+        border_style="cyan"
+    ))
+    while True:
+        choice = console.input("[bold green]➜ Choose profile [1/2/3]: [/bold green]").strip()
+        if choice == "1":
+            return sorted(COMMON_TARGET_PORTS)
+        if choice == "2":
+            return list(range(1, 1025))
+        if choice == "3":
+            raw = console.input(
+                "[bold green]➜ Ports (e.g. 22,80,443 or 1-2000): [/bold green]"
+            ).strip()
+            try:
+                if "-" in raw and "," not in raw:
+                    first, last = (int(x.strip()) for x in raw.split("-", 1))
+                    if first < 1 or last > 65535 or first > last or last-first+1 > 4096:
+                        raise ValueError("Range must be valid and contain no more than 4096 ports.")
+                    return list(range(first, last + 1))
+                ports = sorted(set(int(x.strip()) for x in raw.split(",") if x.strip()))
+                if not ports or len(ports) > 4096 or any(x < 1 or x > 65535 for x in ports):
+                    raise ValueError("Enter 1–4096 valid ports (1–65535).")
+                return ports
+            except ValueError as exc:
+                console.print(f"[red]Invalid port selection: {exc}[/red]")
+                continue
+        console.print("[red]Select 1, 2, or 3.[/red]")
+
+
+def scan_one_tcp_port(ip: str, port: int, timeout: float = 0.55):
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            result = sock.connect_ex((ip, port))
+        if result == 0:
+            try:
+                service = socket.getservbyport(port, "tcp").upper()
+            except OSError:
+                service = COMMON_TARGET_PORTS.get(port, "UNKNOWN")
+            return {"port": port, "service": service, "state": "OPEN"}
+    except (socket.timeout, OSError):
+        pass
+    return None
+
+
+def run_target_ip_scan(ip: str):
+    ports = choose_port_profile()
+    try:
+        hostname = socket.gethostbyaddr(ip)[0]
+    except (socket.herror, socket.gaierror, OSError):
+        hostname = "Not available"
+
+    console.print(Panel(
+        f"[bold green]Target:[/bold green] {ip}\n"
+        f"[bold green]Reverse DNS:[/bold green] {hostname}\n"
+        f"[bold green]TCP ports selected:[/bold green] {len(ports)}",
+        title="🎯 Target System",
+        border_style="green"
+    ))
+
+    opened = []
+    with Progress(
+        SpinnerColumn(spinner_name="dots", style="bold cyan"),
+        TextColumn("[bold white]Testing TCP ports..."),
+        BarColumn(bar_width=32),
+        TextColumn("[dim]{task.completed}/{task.total}[/dim]"),
+        TimeElapsedColumn(),
+        console=console,
+    ) as progress:
+        task = progress.add_task("ports", total=len(ports))
+        with ThreadPoolExecutor(max_workers=64) as pool:
+            futures = [pool.submit(scan_one_tcp_port, ip, port) for port in ports]
+            for future in as_completed(futures):
+                try:
+                    result = future.result()
+                    if result:
+                        opened.append(result)
+                except Exception:
+                    pass
+                progress.advance(task)
+
+    opened.sort(key=lambda item: item["port"])
+    summary = (
+        f"[bold green]{len(opened)} OPEN[/bold green]  |  "
+        f"[bold white]{len(ports) - len(opened)} not open / no response[/bold white]  |  "
+        f"[dim]{len(ports)} TCP ports tested[/dim]"
+    )
+    console.print(Panel(summary, title="🔎 Port Scan Summary",
+                        border_style="green" if opened else "yellow"))
+
+    if opened:
+        table = Table(title="Open TCP Ports", box=box.ROUNDED,
+                      border_style="cyan", header_style="bold magenta")
+        table.add_column("Port", justify="right", style="bold green")
+        table.add_column("State", justify="center")
+        table.add_column("Detected Service", style="yellow")
+        for item in opened:
+            table.add_row(str(item["port"]), "[bold green]OPEN[/bold green]", item["service"])
+        console.print(table)
+    else:
+        console.print("[yellow]No open TCP ports found in the selected profile.[/yellow]")
+
+    console.print(
+        "[dim]Note: OPEN means a TCP connection succeeded. Service names are "
+        "port-based hints, not verified software/version fingerprints.[/dim]"
+    )
+    console.print()
+    return {
+        "target_ip": ip,
+        "hostname": hostname,
+        "ports_tested": len(ports),
+        "open_ports": opened,
+        "scan_time": datetime.now().isoformat(),
+    }
+
+
+def choose_scan_mode() -> str:
+    console.print(Panel(
+        "[bold cyan]1.[/bold cyan] Website / Domain Recon\\n"
+        "[bold cyan]2.[/bold cyan] Local Network Discovery (find active IPs)\\n"
+        "[bold cyan]3.[/bold cyan] Target IP Port Scan (inspect one system)\\n"
+        "[bold cyan]4.[/bold cyan] Domain + Local Network + Target IP",
+        title="[bold white]SELECT SCAN MODE[/bold white]",
+        border_style="cyan"
+    ))
+    while True:
+        choice = console.input("[bold green]➜ Select option [1/2/3/4]: [/bold green]").strip()
+        if choice in {"1", "2", "3", "4"}:
+            return choice
+        console.print("[red]Please select 1, 2, 3, or 4.[/red]")
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  MAIN EXECUTION
 # ══════════════════════════════════════════════════════════════════════════════
@@ -532,52 +808,56 @@ def prompt_report_save(domain: str, data: Dict[str, Any]):
 def main():
     print_banner()
 
-    # Disclaimer
     console.print(
         Panel(
             "[bold red]⚠  LEGAL DISCLAIMER[/bold red]\n\n"
-            "This tool is developed for [bold]educational and authorized security testing purposes only[/bold].\n"
-            "Unauthorized use against systems you do not own or have explicit written\n"
-            "permission to test is [bold red]illegal[/bold red] and may result in criminal prosecution.\n\n"
-            "[dim]By continuing, you confirm you have authorization to scan the target.[/dim]",
+            "Use this tool only on domains and private networks you own or have "
+            "explicit permission to assess.\n"
+            "Network discovery performs limited TCP connectivity checks only; "
+            "it does not exploit services or attempt authentication.\n\n"
+            "[dim]By continuing, you confirm that you are authorized to scan the target.[/dim]",
             border_style="red",
             padding=(1, 2),
         )
     )
     console.print()
 
-    confirm = console.input("[bold yellow]➜ Do you agree and wish to continue? [Y/n]: [/bold yellow]").strip().lower()
+    confirm = console.input(
+        "[bold yellow]➜ Do you agree and wish to continue? [Y/n]: [/bold yellow]"
+    ).strip().lower()
     if confirm not in ("", "y", "yes"):
         console.print("[red]Exiting. Stay ethical![/red]")
         sys.exit(0)
 
-    console.print()
+    mode = choose_scan_mode()
+    if mode in {"2", "4"}:
+        network = get_network_range()
+        run_network_scan(network)
+        console.print("[dim]Network discovery completed.[/dim]")
 
-    domain = get_target_domain()
+    if mode in {"3", "4"}:
+        target_ip = get_target_ip()
+        run_target_ip_scan(target_ip)
 
-    console.print()
-    console.print(
-        Panel(
-            f"[bold green]Target locked: [cyan]{domain}[/cyan][/bold green]",
-            border_style="green",
+    if mode in {"1", "4"}:
+        domain = get_target_domain()
+        console.print()
+        console.print(
+            Panel(
+                f"[bold green]Target locked: [cyan]{domain}[/cyan][/bold green]",
+                border_style="green",
+            )
         )
-    )
-    console.print()
+        console.print()
 
-    # Run all modules
-    data = run_recon(domain)
+        data = run_recon(domain)
+        display_all_results(domain, data)
+        prompt_report_save(domain, data)
 
-    # Display results
-    display_all_results(domain, data)
-
-    # Optional report save
-    prompt_report_save(domain, data)
-
-    # Final footer
     console.print(
         Panel(
-            "[bold cyan]Reconnaissance complete.[/bold cyan]\n"
-            "[dim]Remember: This data is for authorized testing only.[/dim]\n"
+            "[bold cyan]Scan completed, Karan (Cipher).[/bold cyan]\n"
+            "[dim]Use the results only for authorized security testing.[/dim]\n"
             "[bold green]Stay ethical. Stay legal. Happy hacking! 🛡[/bold green]",
             border_style="cyan",
             padding=(1, 2),
